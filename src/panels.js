@@ -18,6 +18,7 @@ const {
 const config = require("./config");
 const fs = require("node:fs");
 const path = require("node:path");
+const sharp = require("sharp");
 
 const assetDirectory = path.join(__dirname, "..", "assets");
 
@@ -99,6 +100,97 @@ function informationPayload() {
   return payload(container, { files });
 }
 
+function emergencyControlPayload(call) {
+  const container = makeContainer();
+  const assignedUnits = Array.isArray(call.assignedUnits) ? call.assignedUnits : [];
+  container
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent("## 911 Dispatch Controls"))
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(
+      `**Call:** Call-${call.callNumber || "Unknown"}\n` +
+      `**Status:** ${call.dispatchStatus || "Awaiting Dispatch"}\n` +
+      `**Assigned Units:** ${assignedUnits.length ? assignedUnits.join(", ") : "Unassigned"}`
+    ))
+    .addActionRowComponents(new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`fsrp:911-claim|${call.callKey || "unknown"}`)
+        .setLabel(call.claimedBy ? "Claimed" : "Claim Call")
+        .setStyle(ButtonStyle.Success)
+        .setDisabled(Boolean(call.claimedBy)),
+      new ButtonBuilder()
+        .setCustomId(`fsrp:911-unclaim|${call.callKey || "unknown"}`)
+        .setLabel("Unclaim")
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(!call.claimedBy),
+      new ButtonBuilder()
+        .setCustomId(`fsrp:911-units|${call.callKey || "unknown"}`)
+        .setLabel("Assign Units")
+        .setStyle(ButtonStyle.Primary),
+      new ButtonBuilder()
+        .setCustomId(`fsrp:911-attach|${call.callKey || "unknown"}`)
+        .setLabel("Self Attach")
+        .setStyle(ButtonStyle.Primary)
+    ))
+    .addActionRowComponents(new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`fsrp:911-status|${call.callKey || "unknown"}`)
+        .setLabel("Update Status")
+        .setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId(`fsrp:911-close|${call.callKey || "unknown"}`)
+        .setLabel("Close Call")
+        .setStyle(ButtonStyle.Danger)
+    ));
+  return {
+    ...payload(container),
+    flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral
+  };
+}
+
+function emergencyStatusModal(callKey) {
+  return new ModalBuilder()
+    .setCustomId(`fsrp:911-status-modal|${callKey}`)
+    .setTitle("Update 911 Status")
+    .addComponents(new ActionRowBuilder().addComponents(
+      new TextInputBuilder()
+        .setCustomId("dispatch-status")
+        .setLabel("Status")
+        .setStyle(TextInputStyle.Short)
+        .setPlaceholder("En Route, On Scene, Pending...")
+        .setRequired(true)
+        .setMaxLength(80)
+    ));
+}
+
+function emergencyUnitsModal(callKey) {
+  return new ModalBuilder()
+    .setCustomId(`fsrp:911-units-modal|${callKey}`)
+    .setTitle("Assign 911 Units")
+    .addComponents(new ActionRowBuilder().addComponents(
+      new TextInputBuilder()
+        .setCustomId("unit-callsigns")
+        .setLabel("Unit callsigns")
+        .setStyle(TextInputStyle.Short)
+        .setPlaceholder("T-01, L-02, M-03")
+        .setRequired(true)
+        .setMaxLength(300)
+    ));
+}
+
+function emergencyCloseModal(callKey) {
+  return new ModalBuilder()
+    .setCustomId(`fsrp:911-close-modal|${callKey}`)
+    .setTitle("Close 911 Call")
+    .addComponents(new ActionRowBuilder().addComponents(
+      new TextInputBuilder()
+        .setCustomId("close-reason")
+        .setLabel("Closing reason")
+        .setStyle(TextInputStyle.Paragraph)
+        .setPlaceholder("Units cleared the scene...")
+        .setRequired(true)
+        .setMaxLength(1000)
+    ));
+}
+
 function informationCategoryPayload(category) {
   const categories = {
     leo: ["## LEO Information", config.information.lEO],
@@ -136,7 +228,7 @@ function aboutPayload() {
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## Our Goals for the Future\n${config.about.goals}`))
     .addSeparatorComponents(new SeparatorBuilder().setDivider(true))
     .addTextDisplayComponents(new TextDisplayBuilder().setContent("-# Florida State Roleplay • Florida"));
-  return payload(container);
+  return payload(container, { files });
 }
 
 function configuredCount(value) {
@@ -213,6 +305,158 @@ function raidProtectionPayload(count) {
         .setLabel(`Softbans: ${count}`)
         .setStyle(ButtonStyle.Secondary)
         .setDisabled(true)
+    ));
+  return payload(container, { files });
+}
+
+async function emergencyCallPayload(call, players, guildId, channelId, expired = false) {
+  const completed = call.status === "closed";
+  const container = makeContainer(completed ? 0xef4444 : config.community.primaryColor);
+  const files = [];
+  const startedAt = call.startedAt || Math.floor(Date.now() / 1000);
+  const assignedUnits = Array.isArray(call.assignedUnits) ? call.assignedUnits : [];
+  const dispatchStatus = completed
+    ? "911 Call Complete"
+    : call.status === "expired"
+      ? "Expired"
+      : (call.dispatchStatus || "Awaiting Dispatch");
+  const liveUnits = players
+    .filter((player) => player.Location && Number.isFinite(Number(player.Location.LocationX)) && Number.isFinite(Number(player.Location.LocationZ)))
+    .slice(0, 20);
+  const nearby = liveUnits
+    .filter((player) => typeof player.Callsign === "string" && player.Callsign)
+    .slice(0, 6)
+    .map((player) => {
+      const location = player.Location || {};
+      const postal = location.PostalCode ? `Postal ${location.PostalCode}` : "No postal";
+      return `${player.Team || "Unit"} • ${player.Callsign} — ${postal}`;
+    });
+
+  let mapAttachmentName = null;
+  const mapOutputDirectory = path.join(__dirname, "..", "data", "911-maps");
+  fs.mkdirSync(mapOutputDirectory, { recursive: true });
+  const mapFileName = `911-${String(call.callNumber || "call").replace(/[^a-z0-9]/gi, "-")}-${startedAt}.png`;
+  mapAttachmentName = mapFileName;
+  const mapOutputPath = path.join(mapOutputDirectory, mapFileName);
+  const width = 600;
+  const height = 600;
+  const mapPath = path.join(assetDirectory, "erlc-map-official.png");
+  if (fs.existsSync(mapPath)) {
+    const base = await sharp(mapPath)
+      .resize(width, height, { fit: "fill" })
+      .png()
+      .toBuffer();
+    let postalPixels = {};
+    const postalPixelFile = path.join(assetDirectory, "..", "data", "postal-pixels.json");
+    if (fs.existsSync(postalPixelFile)) {
+      try {
+        postalPixels = JSON.parse(fs.readFileSync(postalPixelFile, "utf8"));
+      } catch {}
+    }
+    const unitMarkers = liveUnits
+      .filter((player) =>
+        typeof player.Callsign === "string"
+        && player.Callsign
+        && player.Team !== "Civilian"
+      )
+      .slice(0, 20)
+      .map((player) => {
+        const postal = String(player.Location?.PostalCode || "");
+        const point = postalPixels[postal]?.[0];
+        if (!point) return "";
+        const callsign = player.Callsign.replace(/[<&]/g, "");
+        const color = player.Team === "Sheriff" ? "#f59e0b" : "#60a5fa";
+        const labelWidth = Math.min(120, 38 + callsign.length * 7);
+        return (
+          `<circle cx="${point[0]}" cy="${point[1]}" r="8" fill="${color}" stroke="#ffffff" stroke-width="2"/>`
+          + `<rect x="${point[0] + 8}" y="${point[1] - 12}" rx="4" ry="4" width="${labelWidth}" height="24" fill="#111827" fill-opacity=".94"/>`
+          + `<text x="${point[0] + 14}" y="${point[1] + 4}" fill="#ffffff" font-family="Arial" font-size="13" font-weight="700">${callsign}</text>`
+        );
+      }).join("");
+    const callerPostal = String(call.callerLocation?.PostalCode || "");
+    const callerPoint = postalPixels[callerPostal]?.[0];
+    const callerRadius = callerPoint
+      ? (
+        `<circle cx="${callerPoint[0]}" cy="${callerPoint[1]}" r="34" fill="#ef4444" fill-opacity=".16" stroke="#ef4444" stroke-width="3"/>`
+        + `<circle cx="${callerPoint[0]}" cy="${callerPoint[1]}" r="6" fill="#ef4444" stroke="#ffffff" stroke-width="2"/>`
+      )
+      : "";
+    await sharp(base)
+      .composite([{
+        input: Buffer.from(`<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">${unitMarkers}${callerRadius}</svg>`),
+        top: 0,
+        left: 0
+      }])
+      .png()
+      .toFile(mapOutputPath);
+  } else {
+    await sharp({
+      create: {
+        width,
+        height,
+        channels: 3,
+        background: "#0f172a"
+      }
+    }).png().toFile(mapOutputPath);
+  }
+  files.push({ attachment: mapOutputPath, name: mapFileName });
+
+  container
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(
+      completed
+        ? `# <:siren:1587602421247516824> | 911 Call Complete`
+        : `# <:siren:1587602421247516824> | 911 Call Received`
+    ))
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true))
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent("## Incident Details"))
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(
+      `*Caller: ${call.callerName ? `${call.callerName} (${call.callerId || "Unknown"})` : `Roblox ID ${call.callerId || "Unknown"}`
+      }*\n*Vehicle: ${call.vehicle || "Unknown"}*\n*Plate Number: ${call.plate || "Unknown"}*\n*Incident Report: ${call.description || "No description provided"}*\n*Location: ${call.positionDescriptor || call.callerLocation?.StreetName || "Location unavailable"}${call.callerLocation?.PostalCode ? ` • Postal ${call.callerLocation.PostalCode}` : ""}*`
+    ))
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true))
+    .addMediaGalleryComponents(
+      mapAttachmentName
+        ? new MediaGalleryBuilder().addItems(
+          new MediaGalleryItemBuilder()
+            .setURL(`attachment://${mapAttachmentName}`)
+            .setDescription("Live ERLC unit map")
+        )
+        : new MediaGalleryBuilder().addItems(
+          new MediaGalleryItemBuilder()
+            .setURL("https://api.erlc.gg/maps/fall_blank.png")
+            .setDescription("ERLC map")
+        )
+    )
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true))
+    .addSectionComponents(
+      new SectionBuilder()
+        .addTextDisplayComponents(new TextDisplayBuilder().setContent(
+          `## Dispatch\n*Dispatch Status: ${dispatchStatus}*\n` +
+          `*Assigned Unit(s): ${assignedUnits.length ? assignedUnits.join(", ") : "Unassigned"}*\n` +
+          `*Assigned Staff: ${call.claimedBy ? `<@${call.claimedBy}>` : "Unassigned"}*\n` +
+          `*Units Nearby: ${nearby.length ? nearby.join(" | ") : "No live units reported"}*`
+        ))
+        .setButtonAccessory(
+          new ButtonBuilder()
+            .setCustomId(`fsrp:911-manage|${call.callKey || "unknown"}`)
+            .setLabel("Manage Call")
+            .setEmoji({ id: "1453646406135975937", name: "manage" })
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled(expired || completed)
+        )
+    )
+    .addSeparatorComponents(new SeparatorBuilder().setDivider(true))
+    .addActionRowComponents(new ActionRowBuilder().addComponents(
+      expired || completed
+        ? new ButtonBuilder()
+          .setCustomId(completed ? "fsrp:911-complete" : "fsrp:911-expired")
+          .setLabel(completed ? "911 Call Complete" : "Call Expired")
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(true)
+        : new ButtonBuilder()
+          .setLabel("Open CAD")
+          .setStyle(ButtonStyle.Link)
+          .setURL(`https://discord.com/channels/${guildId}/${channelId}`)
     ));
   return payload(container, { files });
 }
@@ -588,6 +832,11 @@ module.exports = {
   aboutPayload,
   sessionsPayload,
   supportPayload,
+  emergencyCallPayload,
+  emergencyControlPayload,
+  emergencyStatusModal,
+  emergencyUnitsModal,
+  emergencyCloseModal,
   raidProtectionPayload,
   welcomePayload,
   agreementPayload,

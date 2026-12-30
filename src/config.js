@@ -29,6 +29,14 @@ const config = {
     banner: "raid-honeypot.png",
     emojiId: "1587579978621653012"
   },
+  emergency: {
+    channelId: process.env["911_CHANNEL_ID"] || "",
+    apiKey: process.env.ERLC_API_KEY || ""
+  },
+  dispatch: {
+    voiceChannelId: process.env.DISPATCH_VOICE_CHANNEL_ID || "",
+    voice: process.env.EDGE_TTS_VOICE || "en-US-RogerNeural"
+  },
 
   community: {
     name: "Florida State Roleplay",
