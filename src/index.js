@@ -1093,6 +1093,11 @@ async function getDispatchConnection(guild) {
     selfDeaf: true
   });
   dispatchConnections.set(guild.id, connection);
+  connection.on("error", (error) => {
+    console.error("Discord voice connection error:", error.message);
+    connection.destroy();
+    dispatchConnections.delete(guild.id);
+  });
   connection.on(VoiceConnectionStatus.Disconnected, async () => {
     try {
       await Promise.race([
@@ -1104,7 +1109,13 @@ async function getDispatchConnection(guild) {
       dispatchConnections.delete(guild.id);
     }
   });
-  await entersState(connection, VoiceConnectionStatus.Ready, 10000);
+  try {
+    await entersState(connection, VoiceConnectionStatus.Ready, 10000);
+  } catch (error) {
+    connection.destroy();
+    dispatchConnections.delete(guild.id);
+    throw new Error(`Could not connect to the dispatch voice channel: ${error.message}`);
+  }
   return connection;
 }
 
@@ -1364,7 +1375,7 @@ client.on("messageCreate", async (message) => {
   await updateRaidProtectionPanel(message.channel);
 });
 
-client.once("ready", async () => {
+client.once("clientReady", async () => {
   console.log(`Florida State Roleplay bot logged in as ${client.user.tag}`);
   client.user.setActivity(config.status, { type: 0 });
   await refreshSessionValues();

@@ -470,9 +470,8 @@ function supportPayload(page = 0) {
 
   const keys = [
     "general",
-    "management",
-    "staffReport",
-    "partnership"
+    "community",
+    "staffReport"
   ];
   const pageSize = 5;
   const pagedKeys = keys.slice(page * pageSize, (page + 1) * pageSize);
@@ -782,10 +781,6 @@ function ticketControlsPayload(ticket, isStaff) {
         .setCustomId("ocrp:ticket-close")
         .setLabel("Close Ticket")
         .setEmoji("🔒")
-        .setStyle(ButtonStyle.Danger),
-      new ButtonBuilder()
-        .setCustomId("ocrp:ticket-close-request")
-        .setLabel("Close Request")
         .setStyle(ButtonStyle.Danger)
     );
   }
